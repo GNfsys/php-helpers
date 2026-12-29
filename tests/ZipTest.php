@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use GNfsys\Helpers\Exceptions\ArchiveException;
 use GNfsys\Helpers\Zip;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -48,7 +49,7 @@ class ZipTest extends TestCase
 
             $full = $path . '/' . $entry;
 
-            is_dir($full) ? $this->removeDirectory($full) : unlink($full);
+            is_dir($full) && !is_link($full) ? $this->removeDirectory($full) : unlink($full);
         }
 
         closedir($handle);
@@ -179,9 +180,6 @@ class ZipTest extends TestCase
         $first = Zip::zipDirectory($this->sourceDir, $this->zipPath);
         self::assertTrue($first);
 
-        // Second call without overwrite -- ZipArchive::CREATE on existing file
-        // still succeeds (appends), so just assert no exception is thrown
-        // and the zip remains valid.
         $result = Zip::zipDirectory($this->sourceDir, $this->zipPath);
         self::assertFalse($result);
     }
@@ -276,5 +274,104 @@ class ZipTest extends TestCase
 
         self::assertContains('source/', $entries);
         self::assertContains('source/file.txt', $entries);
+    }
+
+    public function test_empty_directory_without_subdirectory_creates_empty_zip(): void
+    {
+        self::assertTrue(Zip::zipDirectory($this->sourceDir, $this->zipPath, inSubDirectory: false));
+        self::assertFileExists($this->zipPath);
+        self::assertSame([], $this->zipEntries($this->zipPath));
+    }
+
+    public function test_failed_overwrite_keeps_existing_zip(): void
+    {
+        file_put_contents($this->sourceDir . '/file.txt', 'good');
+        Zip::zipDirectory($this->sourceDir, $this->zipPath);
+
+        self::assertFalse(Zip::zipDirectory('/', $this->zipPath, overwrite: true));
+        self::assertSame('good', $this->zipEntryContent($this->zipPath, 'source/file.txt'));
+        self::assertSame([], glob($this->zipPath . '.*'));
+    }
+
+    public function test_follows_symlinks(): void
+    {
+        mkdir($this->tempDir . '/outside');
+        file_put_contents($this->tempDir . '/outside/file.txt', 'linked');
+        symlink($this->tempDir . '/outside', $this->sourceDir . '/link');
+
+        self::assertTrue(Zip::zipDirectory($this->sourceDir, $this->zipPath));
+        self::assertSame('linked', $this->zipEntryContent($this->zipPath, 'source/link/file.txt'));
+    }
+
+    public function test_skips_broken_symlink(): void
+    {
+        symlink('missing', $this->sourceDir . '/broken');
+
+        self::assertTrue(Zip::zipDirectory($this->sourceDir, $this->zipPath));
+        self::assertSame(['source/'], $this->zipEntries($this->zipPath));
+    }
+
+    public function test_skips_special_file(): void
+    {
+        $socket = stream_socket_server('unix://' . $this->sourceDir . '/socket');
+        self::assertNotFalse($socket);
+
+        self::assertTrue(Zip::zipDirectory($this->sourceDir, $this->zipPath));
+        self::assertSame(['source/'], $this->zipEntries($this->zipPath));
+    }
+
+    public function test_root_source_failure_is_cleaned_up(): void
+    {
+        self::assertFalse(Zip::zipDirectory('/', $this->zipPath));
+        self::assertSame([], glob($this->zipPath . '*'));
+    }
+
+    public function test_close_warning_is_not_converted_to_exception(): void
+    {
+        file_put_contents($this->sourceDir . '/file.txt', '');
+        chmod($this->sourceDir . '/file.txt', 0000);
+
+        if (is_readable($this->sourceDir . '/file.txt')) {
+            self::markTestSkipped('Permissions are not enforced for this user.');
+        }
+
+        set_error_handler(static function (int $level, string $message, string $file, int $line): bool {
+            if ((error_reporting() & $level) !== 0) {
+                throw new ErrorException($message, 0, $level, $file, $line);
+            }
+
+            return true;
+        });
+
+        try {
+            $this->expectException(ArchiveException::class);
+
+            Zip::zipDirectoryOrFail($this->sourceDir, $this->zipPath);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    public function test_preserves_invalid_utf8_file_name(): void
+    {
+        file_put_contents($this->sourceDir . "/bad\xE9.txt", '');
+
+        self::assertTrue(Zip::zipDirectory($this->sourceDir, $this->zipPath));
+
+        $archive = new ZipArchive();
+        $archive->open($this->zipPath);
+
+        self::assertSame("source/bad\xE9.txt", $archive->getNameIndex(1, ZipArchive::FL_ENC_RAW));
+
+        $archive->close();
+    }
+
+    public function test_dot_source_uses_directory_name(): void
+    {
+        file_put_contents($this->sourceDir . '/file.txt', '');
+
+        Zip::zipDirectory($this->sourceDir . '/.', $this->zipPath);
+
+        self::assertSame(['source/', 'source/file.txt'], $this->zipEntries($this->zipPath));
     }
 }

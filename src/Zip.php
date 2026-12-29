@@ -55,7 +55,8 @@ class Zip
     /**
      * Zip a folder, throw on failure.
      *
-     * The destination file will be deleted on failure, if possible.
+     * The destination file is left untouched on failure.
+     * Symbolic links are followed; broken ones and special files are skipped.
      *
      * @param string $source         Path of the directory to be zipped.
      * @param string $destination    Path of the output zip file.
@@ -78,43 +79,56 @@ class Zip
 
         $directory = basename($source);
 
-        $archive = new ZipArchive();
-
-        if (!$overwrite) {
-            $flags = ZipArchive::CREATE;
-        } else {
-            $flags = ZipArchive::CREATE | ZipArchive::OVERWRITE;
+        if ($directory === '.' || $directory === '..') {
+            $directory = basename((string) realpath($source));
         }
 
-        if (true !== $code = $archive->open($destination, $flags)) {
+        $temporary = $destination . '.' . bin2hex(random_bytes(8)) . '.tmp';
+
+        $archive = new ZipArchive();
+
+        if (true !== $code = $archive->open($temporary, ZipArchive::CREATE | ZipArchive::EXCL)) {
             throw new ArchiveException("[ERR: $code] Destination file cannot be opened for writing: $destination");
         }
 
-        if ($inSubDirectory && !$archive->addEmptyDir($directory)) {
-            throw new ArchiveException('Cannot add root subfolder');
-        }
-
         try {
+            if ($inSubDirectory && !$archive->addEmptyDir($directory)) {
+                throw new ArchiveException('Cannot add root subfolder');
+            }
+
             self::addFolderToZip($source, $archive, $inSubDirectory ? $directory : '');
         } catch (Throwable $exception) {
-            $archive->close();
+            @$archive->close();
 
-            @unlink($destination);
+            @unlink($temporary);
 
             throw $exception;
         }
 
-        if (!$archive->close()) {
-            @unlink($destination);
+        if (!@$archive->close()) {
+            @unlink($temporary);
 
             throw new ArchiveException('Cannot close zip archive');
+        }
+
+        // ZipArchive does not create a file for an empty archive, so write an empty zip manually:
+        // just the "end of central directory" record, its signature followed by 18 zero bytes (no entries, no comment).
+        if (!file_exists($temporary)) {
+            @file_put_contents($temporary, "PK\x05\x06" . str_repeat("\0", 18));
+        }
+
+        if (!@rename($temporary, $destination)) {
+            @unlink($temporary);
+
+            throw new IOException('Cannot write destination file: ' . $destination);
         }
     }
 
     /**
      * Zip a folder.
      *
-     * The destination file will be deleted on failure, if possible.
+     * The destination file is left untouched on failure.
+     * Symbolic links are followed; broken ones and special files are skipped.
      *
      * @param string $source         Path of the directory to be zipped.
      * @param string $destination    Path of the output zip file.

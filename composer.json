@@ -2,6 +2,7 @@
     "name": "gnfsys/php-helpers",
     "type": "library",
     "license": "MIT",
+    "description": "Self contained helpers",
     "autoload": {
         "psr-4": {
             "GNfsys\\Helpers\\": "src/"
@@ -10,8 +11,7 @@
     "minimum-stability": "stable",
     "prefer-stable": true,
     "require": {
-        "php": "^8.4||^8.5",
-        "ext-fileinfo": "*",
+        "php": "^8.4",
         "ext-zip": "*"
     },
     "require-dev": {
